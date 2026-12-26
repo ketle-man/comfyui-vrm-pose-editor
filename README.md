@@ -163,9 +163,17 @@ Audio made from text is saved under ComfyUI's output folder: `output/vrm_pose_ed
   - **Select all** ticks or clears all rows.
 
   Select and Play are greyed out unless exactly one row is ticked. Choosing a file clears the ticks, and the chosen file is highlighted.
-- **S — API settings**: pick the **engine** (Lemonade or VOICEVOX); only the selected engine is used. For Lemonade: the **Base URL**, **Model** (`kokoro-v1`), and default **Voice** (a dropdown). Japanese voices: `jf_alpha`, `jf_gongitsune`, `jf_nezumi`, `jf_tebukuro`, `jm_kumo`. English voices: `af_heart`, `af_bella`, `bf_emma`. For VOICEVOX: the **Base URL** (default `http://127.0.0.1:50021`) and a **speaker** dropdown filled from the engine (**Update speakers** reloads it). Settings are saved to `output/vrm_pose_editor/api_settings.json`. **Test connection** calls Lemonade's `/api/v1/health` or VOICEVOX's `/version`, depending on the engine. The same tab also has the mouth-level sliders described under [Lip Sync](#lip-sync).
+- **S — API settings**: pick the **engine** (Lemonade or VOICEVOX); only the selected engine is used. For Lemonade: the **Model** (`kokoro-v1`), and default **Voice** (a dropdown). Japanese voices: `jf_alpha`, `jf_gongitsune`, `jf_nezumi`, `jf_tebukuro`, `jm_kumo`. English voices: `af_heart`, `af_bella`, `bf_emma`. For VOICEVOX: a **speaker** dropdown filled from the engine (**Update speakers** reloads it). Settings are saved to `output/vrm_pose_editor/api_settings.json`. **Test connection** calls Lemonade's `/api/v1/health` or VOICEVOX's `/version`, depending on the engine. The same tab also has the mouth-level sliders described under [Lip Sync](#lip-sync).
 
-Lemonade must be running on this PC with the `kokoro-v1` model downloaded. Only `localhost` and loopback addresses (`127.0.0.1`, `::1`) are accepted, so the server never calls other hosts. Lemonade and VOICEVOX are both optional: text-only Lip Sync works without them.
+Lemonade must be running on this PC with the `kokoro-v1` model downloaded. The server connects only to this PC, on fixed ports (Lemonade `13305`, VOICEVOX `50021`); the address is shown in the S tab but cannot be changed from the browser. If your engine uses another port, create `tts_endpoints.json` in this node's folder and restart ComfyUI:
+
+```json
+{ "lemonade_port": 13305, "voicevox_port": 50021 }
+```
+
+> **Changed in v0.25.4**: a Base URL saved by an earlier version is no longer used. If you had changed the port, set it in `tts_endpoints.json`. Creating or deleting audio and saving the API settings now work only from the ComfyUI page opened on the PC running ComfyUI (`http://127.0.0.1` or `http://localhost`), not from another device on the network.
+
+Lemonade and VOICEVOX are both optional: text-only Lip Sync works without them.
 
 **VOICEVOX** ([VOICEVOX](https://github.com/VOICEVOX/voicevox), speech synthesis software) must be installed and running on this PC; the editor talks to its engine API (`/audio_query` → `/synthesis`). It is not bundled with this repository.
 
@@ -676,9 +684,17 @@ VRM/VRMAの読み込み・アンロードはノード内部と同じ`nodeActions
   - **全選択**: すべての行をチェック、または解除します。
 
   「選択」と「再生」は、チェックが 1 件のときだけ押せます。選択が決まるとチェックは外れ、選択中のファイルはハイライトされます。
-- **S — API設定**: **エンジン**（Lemonade または VOICEVOX）を選びます。使われるのは選んだエンジンだけです。Lemonade は **Base URL**、**Model**（`kokoro-v1`）、既定の **Voice**（ドロップダウン）。日本語の声は `jf_alpha` / `jf_gongitsune` / `jf_nezumi` / `jf_tebukuro` / `jm_kumo`、英語の声は `af_heart` / `af_bella` / `bf_emma` です。VOICEVOX は **Base URL**（既定 `http://127.0.0.1:50021`）と、エンジンから取得した **話者** のドロップダウン（**話者を更新**で再取得）。設定は `output/vrm_pose_editor/api_settings.json` に保存されます。**接続テスト** は、エンジンに応じて Lemonade の `/api/v1/health` または VOICEVOX の `/version` を確認します。同じタブに、[リップシンク](#リップシンクlip-sync)で説明した口のレベル調整もあります。
+- **S — API設定**: **エンジン**（Lemonade または VOICEVOX）を選びます。使われるのは選んだエンジンだけです。Lemonade は **Model**（`kokoro-v1`）、既定の **Voice**（ドロップダウン）。日本語の声は `jf_alpha` / `jf_gongitsune` / `jf_nezumi` / `jf_tebukuro` / `jm_kumo`、英語の声は `af_heart` / `af_bella` / `bf_emma` です。VOICEVOX は、エンジンから取得した **話者** のドロップダウン（**話者を更新**で再取得）。設定は `output/vrm_pose_editor/api_settings.json` に保存されます。**接続テスト** は、エンジンに応じて Lemonade の `/api/v1/health` または VOICEVOX の `/version` を確認します。同じタブに、[リップシンク](#リップシンクlip-sync)で説明した口のレベル調整もあります。
 
-Lemonade はこの PC で `kokoro-v1` モデルを読み込んだ状態で起動しておく必要があります。接続先は `localhost` とループバックアドレス（`127.0.0.1`、`::1`）だけに限定しています。Lemonade も VOICEVOX も必須ではなく、テキストだけのリップシンクは使えます。
+Lemonade はこの PC で `kokoro-v1` モデルを読み込んだ状態で起動しておく必要があります。サーバーの接続先はこの PC の決まったポート（Lemonade `13305`、VOICEVOX `50021`）だけです。S タブに表示されますが、ブラウザからは変更できません。別のポートで動かしている場合は、このノードのフォルダに `tts_endpoints.json` を作り、ComfyUI を再起動してください。
+
+```json
+{ "lemonade_port": 13305, "voicevox_port": 50021 }
+```
+
+> **v0.25.4 での変更**: 以前のバージョンで保存した Base URL は使われなくなりました。ポートを変えていた場合は `tts_endpoints.json` で指定してください。また、音声の作成・削除と API 設定の保存は、ComfyUI を動かしている PC で開いた画面（`http://127.0.0.1` または `http://localhost`）からだけ使えます。LAN 内の別の端末からは使えません。
+
+Lemonade も VOICEVOX も必須ではなく、テキストだけのリップシンクは使えます。
 
 **VOICEVOX**（[VOICEVOX](https://github.com/VOICEVOX/voicevox)、音声合成ソフト）は、この PC にインストールして起動しておく必要があります。エディタはそのエンジン API（`/audio_query` → `/synthesis`）を呼びます。このリポジトリには同梱していません。
 
@@ -917,6 +933,7 @@ WebM書き出しは`MediaRecorder`＋`canvas.captureStream()`、GIF書き出し�
 | Ctrl + 右ドラッグ | ズーム — Light & Pose Editorの「Ctrl+右ドラッグでズーム」スイッチが ON のときのみ有効（後述） |
 | Alt + 右ドラッグ | カメラロール（視線方向まわりに`camera.up`を回転） |
 | Alt + 左ドラッグ | ズーム（Node2.0 モード時） |
+| ホイール（Node2.0 モード時） | ズーム。先に 3D 画面を一度クリックしてください（クリック前はワークフローのズームになります） |
 | ビューギズモ軸クリック | その方向へスナップ |
 
 > PC 環境によってはマウスホイールでズームできない場合があります（マウス・ドライバ依存）。**Light & Pose Editor（💡）** を開き、LightタブのSサブタブにある **🖱 Ctrl+右ドラッグでズーム** をトグルすると、ホイールズームから Ctrl+右ドラッグズームに切り替えられます。
@@ -1046,7 +1063,7 @@ Light & Pose EditorのLightタブ →「E」（Environment）サブタブにあ�
 |------|------|-------------|
 | `background_image` | IMAGE (optional) | Background composited with the captured pose on the Python side |
 | `output_size_mode` | Standard / Background / Custom | Output resolution mode |
-| `custom_width` / `custom_height` | INT | Output size in Custom mode |
+| `custom_width` / `custom_height` | INT | Output size in Custom mode. Shown on the node in both the classic view and Nodes 2.0 |
 | `timer_interval` | INT | Timer capture interval in seconds (1 – 3600, default 5) |
 | `lip_text` | STRING | Text of the Light & Pose Editor's Lip Sync box (synced when the modal closes; hidden on the node) |
 | **output: image** | IMAGE | Captured pose image (Torch tensor) |
@@ -1064,7 +1081,7 @@ A separate **Lip Sync Text** node (category *3D Pose*) passes a text input throu
 - **Bundled three-vrm patch (v0.25.1)**: `js/vendor/three-vrm.module.js` has a one-line change. The MToon shader of three-vrm 2.1.0 refers to `vSpotShadowCoord`, the varying name used by three.js r150 and earlier; r160 renamed it to `vSpotLightCoord`, so with a shadow-casting spot light the VRM shader failed to compile and the model disappeared. The reference is replaced with `vSpotLightCoord`. Re-apply this change if the bundled three-vrm is ever replaced.
 - **Backend**: Python — Base64 PNG → PIL → Torch Tensor; `mask`/`inverted_mask` are derived from the composited pose layer's alpha channel
 - **Pose Library API**: aiohttp routes registered via `@PromptServer.instance.routes`; also serves `.vrma` binaries (`GET /pose_library/vrma_content`) and accepts server-side `.vrma` saves (`POST /pose_library/save_vrma`)
-- **Lip sync & audio API**: `pose_audio_server.py` serves `/pose_editor/audio/*` (list, file, delete) and `/pose_editor/tts/*` (generate, health, settings, speakers). `engine` in the settings picks Lemonade or VOICEVOX; VOICEVOX is called as `POST /audio_query` then `POST /synthesis`, and the speaker list comes from `GET /speakers`. Files go to `<output>/vrm_pose_editor/Audio/`. Both engines are called through `http.client` (urllib always sends `Connection: close`, which broke long audio responses), and only loopback URLs are accepted. Mouth levels live in `js/lip_sync.js` (`localStorage` key `vrm_pose_editor.lip_levels`); for **A** Lip keys, `analyzeAudioFile()` decodes the audio and stores a 50 Hz loudness envelope that the core reads per frame.
+- **Lip sync & audio API**: `pose_audio_server.py` serves `/pose_editor/audio/*` (list, file, delete) and `/pose_editor/tts/*` (generate, health, settings, speakers). `engine` in the settings picks Lemonade or VOICEVOX; VOICEVOX is called as `POST /audio_query` then `POST /synthesis`, and the speaker list comes from `GET /speakers`. Files go to `<output>/vrm_pose_editor/Audio/`. Both engines are called through `http.client` (urllib always sends `Connection: close`, which broke long audio responses), and the server only connects to loopback on fixed ports (`tts_endpoints.json` in the node folder can change the ports; no route can). Routes that call an engine, delete audio, or save settings accept only same-PC, same-origin requests (`request_guard.py`). Mouth levels live in `js/lip_sync.js` (`localStorage` key `vrm_pose_editor.lip_levels`); for **A** Lip keys, `analyzeAudioFile()` decodes the audio and stores a 50 Hz loudness envelope that the core reads per frame.
 - **Keyframe Project Library API**: `GET/POST /kf_project/*` — timeline projects stored in `.kf_projects/`, same route pattern as the Light Library API
 - **Light Library API**: `GET/POST /light_library/*` — presets stored in `.light_library/` as `l_HHMMSS.json`
 - **Capture**: letterbox-cropped to output aspect ratio (no stretching)
