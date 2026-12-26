@@ -7,3 +7,6 @@
 # Python
 __pycache__/
 *.pyc
+
+# 音声エンジンのポート設定(利用者が手で置く)
+tts_endpoints.json
