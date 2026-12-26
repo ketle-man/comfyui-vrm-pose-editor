@@ -5,12 +5,14 @@ Pose Audio Server
     Lemonade: OpenAI 互換 /api/v1/audio/speech / VOICEVOX: /audio_query → /synthesis
 - API 設定: <output>/vrm_pose_editor/api_settings.json に保存(S タブ)
 
+- 接続先は「この PC(ループバック)の決まったポート」だけ。要求や api_settings.json からは変えられない(SSRF 対策)。
+  ポートを変えるときは、このフォルダに tts_endpoints.json を手で置く: {"lemonade_port": 13305, "voicevox_port": 50021}
+
 ファイル名は英数字・_・- と .mp3/.wav に限定し、Audio フォルダの外を指せないようにする。
 """
 
 import asyncio
 import http.client
-import ipaddress
 import json
 import logging
 import re
@@ -20,6 +22,9 @@ from pathlib import Path
 
 import folder_paths
 import server
+
+from .request_guard import local_only
+
 web = server.web
 
 ROUTES = server.PromptServer.instance.routes
@@ -28,9 +33,59 @@ log = logging.getLogger("pose_audio_server")
 NAME_RE = re.compile(r"^[A-Za-z0-9_\-]{1,120}\.(mp3|wav)$")
 MAX_TEXT_LEN = 2000
 MAX_SETTING_LEN = 200
-DEFAULT_LEMONADE = {"base_url": "http://127.0.0.1:13305", "model": "kokoro-v1", "voice": "jf_alpha"}
-DEFAULT_VOICEVOX = {"base_url": "http://127.0.0.1:50021", "speaker": "3"}
+DEFAULT_LEMONADE = {"model": "kokoro-v1", "voice": "jf_alpha"}
+DEFAULT_VOICEVOX = {"speaker": "3"}
 ENGINES = ("lemonade", "voicevox")
+
+# 音声エンジンの接続先。ホストはループバック固定で、変えられるのはポートだけ
+LOOPBACK_HOSTS = ("127.0.0.1", "::1")
+DEFAULT_PORTS = {"lemonade": 13305, "voicevox": 50021}
+ENDPOINTS_FILE = Path(__file__).parent / "tts_endpoints.json"
+
+# 画面に出るエラー。英語を基準にし、画面側(audio_panel.js の err_<code>)が訳す
+ERRORS = {
+    "empty_text": "The text is empty",
+    "text_too_long": "The text must be {max} characters or fewer",
+    "bad_speaker": "The VOICEVOX speaker ID must be a number",
+    "generate_failed": "Could not create the audio (see the server log)",
+    "connect_failed": "Could not connect (see the server log)",
+    "speakers_failed": "Could not get the speaker list (see the server log)",
+    "bad_settings": "The settings are invalid",
+    "bad_value": "{key} is empty or too long",
+}
+
+
+def _error_body(code: str, **params) -> dict:
+    return {"error": ERRORS[code].format(**params), "code": code, "params": params}
+
+
+def _err(code: str, status: int = 400, **params):
+    return web.json_response(_error_body(code, **params), status=status)
+
+
+def _load_ports() -> dict:
+    """接続先のポート。ComfyUI を動かす人が手で置いた tts_endpoints.json だけで変えられる。
+    このファイルを書き換えるルートは作らないこと(要求から接続先を変えられてしまう)。"""
+    ports = dict(DEFAULT_PORTS)
+    try:
+        data = json.loads(ENDPOINTS_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return ports
+    except (OSError, ValueError):
+        log.warning("tts_endpoints.json could not be read; using the default ports")
+        return ports
+    for engine in ENGINES:
+        value = data.get(f"{engine}_port") if isinstance(data, dict) else None
+        if value is None:
+            continue
+        if type(value) is int and 1 <= value <= 65535:
+            ports[engine] = value
+        else:
+            log.warning("tts_endpoints.json: %s_port must be a number from 1 to 65535", engine)
+    return ports
+
+
+PORTS = _load_ports()
 
 
 def _out_root() -> Path:
@@ -56,26 +111,6 @@ def _audio_path(name: str):
     return p if p.is_file() else None
 
 
-def _base_url_error(url: str):
-    """接続先 URL の検証。問題なければ None、あれば理由の文字列を返す。
-    Lemonade はこの PC で動かす前提のため、接続先はループバック(localhost / 127.0.0.1 / ::1)だけに限る。
-    サーバーが任意の URL へ通信しない(SSRF 対策)ように、ユーザー情報・クエリ・フラグメントも拒否する。"""
-    parts = urllib.parse.urlsplit(url)
-    if parts.scheme not in ("http", "https"):
-        return "base_url は http:// か https:// で始めてください"
-    if parts.username or parts.password or parts.query or parts.fragment:
-        return "base_url にユーザー情報・クエリ・フラグメントは含められません"
-    host = parts.hostname or ""
-    if host.lower() == "localhost":
-        return None
-    try:
-        if ipaddress.ip_address(host).is_loopback:
-            return None
-    except ValueError:
-        pass
-    return "接続先はこの PC（localhost / 127.0.0.1 / ::1）のみ指定できます"
-
-
 def _load_settings() -> dict:
     try:
         data = json.loads(_settings_path().read_text(encoding="utf-8"))
@@ -95,62 +130,56 @@ def _load_settings() -> dict:
     return result
 
 
-def _http_request(url: str, method: str = "GET", body: bytes | None = None,
-                  headers: dict | None = None, timeout: float = 180) -> tuple[int, bytes]:
-    """http.client で HTTP(S) を呼ぶ。
+def _engine_request(engine: str, path: str, method: str = "GET", body: bytes | None = None,
+                    headers: dict | None = None, timeout: float = 180) -> tuple[int, bytes]:
+    """この PC の音声エンジンを http.client で呼ぶ。path はこのファイル内で組み立てた固定のパスだけを渡す。
     urllib は必ず "Connection: close" を付けるため、Lemonade が音声の返送中に接続を切ってしまう。
-    そのため http.client を使い、ステータスと本文をそのまま返す。"""
-    parts = urllib.parse.urlsplit(url)
-    conn_cls = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
-    conn = conn_cls(parts.hostname, parts.port, timeout=timeout)
-    path = parts.path or "/"
-    if parts.query:
-        path += "?" + parts.query
-    try:
-        conn.request(method, path, body=body, headers=headers or {})
-        res = conn.getresponse()
-        return res.status, res.read()
-    finally:
-        conn.close()
+    http.client はリダイレクトを追わないので、別のホストへ飛ばされることもない。"""
+    last_error: OSError | None = None
+    for host in LOOPBACK_HOSTS:
+        conn = http.client.HTTPConnection(host, PORTS[engine], timeout=timeout)
+        try:
+            try:
+                conn.connect()
+            except OSError as e:  # IPv4 / IPv6 の片方だけで待ち受けていることがある
+                last_error = e
+                continue
+            conn.request(method, path, body=body, headers=headers or {})
+            res = conn.getresponse()
+            return res.status, res.read()
+        finally:
+            conn.close()
+    raise last_error
 
 
 def _call_lemonade_speech(cfg: dict, text: str, voice: str) -> bytes:
-    url = cfg["base_url"].rstrip("/") + "/api/v1/audio/speech"
     payload = json.dumps({"model": cfg["model"], "input": text, "voice": voice}, ensure_ascii=False).encode("utf-8")
-    status, data = _http_request(url, "POST", payload,
-                                 {"Content-Type": "application/json; charset=utf-8",
-                                  "Content-Length": str(len(payload))})
+    status, data = _engine_request("lemonade", "/api/v1/audio/speech", "POST", payload,
+                                   {"Content-Type": "application/json; charset=utf-8",
+                                    "Content-Length": str(len(payload))})
     if status != 200:
         # 上流の応答本文は利用者へ返さない(詳細はログに残す)
         log.warning("Lemonade speech failed: HTTP %s %s", status, data.decode("utf-8", "replace")[:300])
-        raise RuntimeError(f"Lemonade が音声を返しませんでした（HTTP {status}）")
+        raise RuntimeError(f"Lemonade returned HTTP {status}")
     if not data:
-        raise RuntimeError("Lemonade から空の音声が返りました")
+        raise RuntimeError("Lemonade returned empty audio")
     return data
 
 
 def _call_voicevox_speech(cfg: dict, text: str, speaker: str) -> bytes:
-    base = cfg["base_url"].rstrip("/")
     q = urllib.parse.urlencode({"text": text, "speaker": speaker})
-    status, data = _http_request(base + "/audio_query?" + q, "POST", b"", {"Content-Length": "0"}, timeout=60)
+    status, data = _engine_request("voicevox", "/audio_query?" + q, "POST", b"", {"Content-Length": "0"}, timeout=60)
     if status != 200:
         log.warning("VOICEVOX audio_query failed: HTTP %s %s", status, data.decode("utf-8", "replace")[:300])
-        raise RuntimeError(f"VOICEVOX の audio_query に失敗しました（HTTP {status}）")
-    status, wav = _http_request(base + "/synthesis?" + urllib.parse.urlencode({"speaker": speaker}), "POST", data,
-                                {"Content-Type": "application/json", "Content-Length": str(len(data))})
+        raise RuntimeError(f"VOICEVOX audio_query returned HTTP {status}")
+    status, wav = _engine_request("voicevox", "/synthesis?" + urllib.parse.urlencode({"speaker": speaker}), "POST", data,
+                                  {"Content-Type": "application/json", "Content-Length": str(len(data))})
     if status != 200:
         log.warning("VOICEVOX synthesis failed: HTTP %s %s", status, wav.decode("utf-8", "replace")[:300])
-        raise RuntimeError(f"VOICEVOX が音声を返しませんでした（HTTP {status}）")
+        raise RuntimeError(f"VOICEVOX synthesis returned HTTP {status}")
     if not wav:
-        raise RuntimeError("VOICEVOX から空の音声が返りました")
+        raise RuntimeError("VOICEVOX returned empty audio")
     return wav
-
-
-def _http_get_status(url: str, timeout: float = 5) -> str:
-    status, _ = _http_request(url, "GET", timeout=timeout)
-    if status != 200:
-        raise RuntimeError(f"HTTP {status}")
-    return f"HTTP {status}"
 
 
 @ROUTES.get("/pose_editor/audio/list")
@@ -175,6 +204,7 @@ async def audio_file(request):
 
 
 @ROUTES.post("/pose_editor/audio/delete")
+@local_only
 async def audio_delete(request):
     """POST /pose_editor/audio/delete {name} — 音声ファイルを削除"""
     body = await request.json()
@@ -186,25 +216,23 @@ async def audio_delete(request):
 
 
 @ROUTES.post("/pose_editor/tts/generate")
+@local_only
 async def tts_generate(request):
     """POST /pose_editor/tts/generate {text, voice?} — 設定のエンジンで音声を作成し Audio フォルダへ保存"""
     body = await request.json()
     text = str(body.get("text", "")).strip()
     if not text:
-        return web.json_response({"error": "テキストが空です"}, status=400)
+        return _err("empty_text")
     if len(text) > MAX_TEXT_LEN:
-        return web.json_response({"error": f"テキストは {MAX_TEXT_LEN} 文字以内にしてください"}, status=400)
+        return _err("text_too_long", max=MAX_TEXT_LEN)
 
     settings = _load_settings()
     engine = settings["engine"]
     cfg = settings[engine]
-    err = _base_url_error(cfg["base_url"])
-    if err:
-        return web.json_response({"error": err}, status=400)
     if engine == "voicevox":
         voice = str(body.get("voice") or cfg["speaker"]).strip() or cfg["speaker"]
         if not voice.isdigit():
-            return web.json_response({"error": "VOICEVOX の話者 ID は数字で指定してください"}, status=400)
+            return _err("bad_speaker")
         voice_tag, ext, call = f"vv{voice}", "wav", _call_voicevox_speech
     else:
         voice = str(body.get("voice") or cfg["voice"]).strip() or cfg["voice"]
@@ -214,7 +242,7 @@ async def tts_generate(request):
         audio = await asyncio.to_thread(call, cfg, text, voice)
     except Exception:  # noqa: BLE001 — 詳細はログへ。利用者には一般的な文言のみ返す
         log.exception("%s speech generation failed", engine)
-        return web.json_response({"error": "音声の作成に失敗しました（サーバーのログを確認してください）"}, status=502)
+        return _err("generate_failed", 502)
 
     out_dir = _audio_dir()
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -228,77 +256,78 @@ async def tts_generate(request):
 
 
 @ROUTES.get("/pose_editor/tts/health")
+@local_only
 async def tts_health(request):
-    """GET /pose_editor/tts/health — Lemonade に接続できるか確認(S タブの接続テスト)"""
-    settings = _load_settings()
-    engine = settings["engine"]
-    cfg = settings[engine]
-    err = _base_url_error(cfg["base_url"])
-    if err:
-        return web.json_response({"ok": False, "error": err})
-    url = cfg["base_url"].rstrip("/") + ("/version" if engine == "voicevox" else "/api/v1/health")
+    """GET /pose_editor/tts/health — 選択中のエンジンに接続できるか確認(S タブの接続テスト)"""
+    engine = _load_settings()["engine"]
+    path = "/version" if engine == "voicevox" else "/api/v1/health"
     try:
-        status = await asyncio.to_thread(_http_get_status, url)
+        status, _ = await asyncio.to_thread(_engine_request, engine, path, timeout=5)
+        if status != 200:
+            raise RuntimeError(f"HTTP {status}")
     except Exception:  # noqa: BLE001
         log.exception("%s health check failed", engine)
-        return web.json_response({"ok": False, "error": "接続できませんでした（サーバーのログを確認してください）"})
-    return web.json_response({"ok": True, "status": status})
+        return web.json_response({"ok": False, **_error_body("connect_failed")})
+    return web.json_response({"ok": True, "status": f"HTTP {status}"})
 
 
 @ROUTES.get("/pose_editor/tts/speakers")
+@local_only
 async def tts_speakers(request):
     """GET /pose_editor/tts/speakers — VOICEVOX の話者(スタイル)一覧 [{id, name}]"""
-    cfg = _load_settings()["voicevox"]
-    err = _base_url_error(cfg["base_url"])
-    if err:
-        return web.json_response({"error": err}, status=400)
     try:
-        status, data = await asyncio.to_thread(_http_request, cfg["base_url"].rstrip("/") + "/speakers", "GET", None, None, 10)
+        status, data = await asyncio.to_thread(_engine_request, "voicevox", "/speakers", timeout=10)
         if status != 200:
             raise RuntimeError(f"HTTP {status}")
-        speakers = [{"id": str(st["id"]), "name": f"{sp['name']}（{st['name']}）"}
+        speakers = [{"id": str(st["id"]), "name": f"{sp['name']} ({st['name']})"}
                     for sp in json.loads(data) for st in sp.get("styles", [])]
     except Exception:  # noqa: BLE001
         log.exception("VOICEVOX speakers fetch failed")
-        return web.json_response({"error": "話者一覧を取得できませんでした"}, status=502)
+        return _err("speakers_failed", 502)
     return web.json_response({"speakers": speakers})
+
+
+def _settings_response():
+    """設定に、表示用の接続先(読み取り専用)を足して返す"""
+    settings = _load_settings()
+    for engine in ENGINES:
+        settings[engine]["base_url"] = f"http://{LOOPBACK_HOSTS[0]}:{PORTS[engine]}"
+    return web.json_response({"settings": settings})
 
 
 @ROUTES.get("/pose_editor/tts/settings")
 async def tts_settings_get(request):
     """GET /pose_editor/tts/settings — API 設定を返す"""
-    return web.json_response({"settings": _load_settings()})
+    return _settings_response()
 
 
 @ROUTES.post("/pose_editor/tts/settings")
+@local_only
 async def tts_settings_post(request):
-    """POST /pose_editor/tts/settings {engine?, lemonade?: {...}, voicevox?: {base_url, speaker}} — API 設定を保存"""
+    """POST /pose_editor/tts/settings {engine?, lemonade?: {model, voice}, voicevox?: {speaker}} — API 設定を保存
+    接続先は受け取らない(base_url が送られてきても無視する)"""
     body = await request.json()
     if not isinstance(body, dict):
-        return web.json_response({"error": "設定が不正です"}, status=400)
+        return _err("bad_settings")
     current = _load_settings()
     if "engine" in body:
         if body["engine"] not in ENGINES:
-            return web.json_response({"error": "engine が不正です"}, status=400)
+            return _err("bad_settings")
         current["engine"] = body["engine"]
     for name, defaults in (("lemonade", DEFAULT_LEMONADE), ("voicevox", DEFAULT_VOICEVOX)):
         incoming = body.get(name)
         if incoming is None:
             continue
         if not isinstance(incoming, dict):
-            return web.json_response({"error": f"{name} の設定が不正です"}, status=400)
+            return _err("bad_settings")
         cleaned = {}
         for key in defaults:
             value = str(incoming.get(key, "")).strip()
             if not value or len(value) > MAX_SETTING_LEN:
-                return web.json_response({"error": f"{name}.{key} が空、または長すぎます"}, status=400)
+                return _err("bad_value", key=f"{name}.{key}")
             cleaned[key] = value
-        err = _base_url_error(cleaned["base_url"])
-        if err:
-            return web.json_response({"error": err}, status=400)
-        cleaned["base_url"] = cleaned["base_url"].rstrip("/")
         if name == "voicevox" and not cleaned["speaker"].isdigit():
-            return web.json_response({"error": "speaker は数字の話者 ID で指定してください"}, status=400)
+            return _err("bad_speaker")
         current[name] = cleaned
     _settings_path().write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
-    return web.json_response({"settings": current})
+    return _settings_response()

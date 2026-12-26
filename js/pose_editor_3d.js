@@ -41,12 +41,9 @@ app.registerExtension({
             node.show_preview = false;
 
             const hideWidgets = () => {
-                // Comfy.VueNodes.Enabled=true のモダンノードではComfyUIがパラメータをUI上に表示するため非表示にする
-                // クラシックノード（false）では表示したままにする
-                const isModern = app.ui?.settings?.getSettingValue?.("Comfy.VueNodes.Enabled", false);
-                const toHide = isModern
-                    ? ["image_data", "output_size_mode", "custom_width", "custom_height", "preview", "lip_text"]
-                    : ["image_data", "preview", "lip_text"];
+                // 出力サイズ(output_size_mode / custom_width / custom_height)と timer_interval は、
+                // クラシック・Nodes 2.0 のどちらでもノード上で変更するため隠さない
+                const toHide = ["image_data", "preview", "lip_text"];
                 for (const name of toHide) {
                     const w = node.widgets?.find(w => w.name === name);
                     if (w) { w.computeSize = () => [0, -4]; w.hidden = true; }
@@ -320,6 +317,13 @@ app.registerExtension({
             cvsWrapper.appendChild(overlayCvs);
             container.appendChild(cvsWrapper);
 
+            // Nodes 2.0 は、data-capture-wheel の要素の中にフォーカスがあるときだけホイールをノードに任せ、
+            // それ以外はワークフローのズームに使う(本体の Load3D と同じ作法)。クリックでフォーカスを移す。
+            // 3D 側の pointerdown が伝播を止めるので capture で受ける
+            cvsWrapper.dataset.captureWheel = "true";
+            cvsWrapper.tabIndex = -1;
+            cvsWrapper.addEventListener("pointerdown", () => cvsWrapper.focus({ preventScroll: true }), true);
+
             // 背景画像ファイル選択処理
             let bgObjectUrl = null;
 
@@ -568,6 +572,14 @@ app.registerExtension({
                     };
                 }
             }
+
+            // ワークフローの読み込みでは callback が呼ばれないので、値が戻ったあとに枠を描き直す
+            const origOnConfigure = node.onConfigure;
+            node.onConfigure = function (...args) {
+                const r = origOnConfigure?.apply(this, args);
+                drawOverlay();
+                return r;
+            };
 
             function doCapture() {
                 const frame = getFrameRect();

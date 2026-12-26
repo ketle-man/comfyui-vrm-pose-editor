@@ -69,6 +69,16 @@ const STRINGS = {
         testOk: "Connected ({status})",
         testFailed: "Could not connect: {error}",
         testError: "Connection test failed: {msg}",
+        endpointLabel: "Connects to",
+        endpointHint: "Fixed to this PC. To change the port, put tts_endpoints.json in the node's folder and restart ComfyUI (see the README)",
+        err_empty_text: "The text is empty",
+        err_text_too_long: "The text must be {max} characters or fewer",
+        err_bad_speaker: "The VOICEVOX speaker ID must be a number",
+        err_generate_failed: "Could not create the audio (see the server log)",
+        err_connect_failed: "see the server log",
+        err_speakers_failed: "see the server log",
+        err_bad_settings: "The settings are invalid",
+        err_bad_value: "{key} is empty or too long",
     },
     ja: {
         refreshTip: "一覧を更新",
@@ -132,9 +142,26 @@ const STRINGS = {
         testOk: "接続OK（{status}）",
         testFailed: "接続できませんでした: {error}",
         testError: "接続テストに失敗: {msg}",
+        endpointLabel: "接続先",
+        endpointHint: "この PC に固定です。ポートを変えるときは、ノードのフォルダに tts_endpoints.json を置いて ComfyUI を再起動してください（README 参照）",
+        err_empty_text: "テキストが空です",
+        err_text_too_long: "テキストは {max} 文字以内にしてください",
+        err_bad_speaker: "VOICEVOX の話者 ID は数字で指定してください",
+        err_generate_failed: "音声の作成に失敗しました（サーバーのログを確認してください）",
+        err_connect_failed: "サーバーのログを確認してください",
+        err_speakers_failed: "サーバーのログを確認してください",
+        err_bad_settings: "設定が不正です",
+        err_bad_value: "{key} が空、または長すぎます",
     },
 };
 const tr = (key, vars) => makeT(STRINGS)(key, vars);
+
+// サーバーのエラー({error, code, params})を画面の言語にする。訳の無いコードはサーバーの英語のまま
+function serverError(data, res) {
+    const key = `err_${data?.code}`;
+    const text = tr(key, data?.params);
+    return text !== key ? text : (data?.error ?? `HTTP ${res.status}`);
+}
 
 // ---- 選択中の音声(A タブ・Lip Sync 行で共有) ----
 let _selected = null;
@@ -168,7 +195,7 @@ export async function generateSpeech(text, voice) {
         body: JSON.stringify({ text, voice }),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+    if (!res.ok) throw new Error(serverError(data, res));
     notifyAudioListChange();
     return data.name;
 }
@@ -390,8 +417,9 @@ export function buildSettingsTab() {
     const sectionTitle = el("div", "font-size:11px;font-weight:bold;color:#8fd;", tr("lemonadeTitle"));
     const inputStyle = "width:100%;box-sizing:border-box;background:#111;border:1px solid #444;color:#ddd;" +
                        "padding:4px 7px;border-radius:4px;font-size:12px;";
-    const baseUrl = el("input", inputStyle);
-    baseUrl.placeholder = "http://127.0.0.1:13305";
+    // 接続先は表示だけ。画面から変えられるとサーバーに任意の宛先へ通信させられるため(pose_audio_server.py)
+    const endpointView = () => el("div", "font-size:12px;color:#ddd;user-select:text;");
+    const baseUrl = endpointView();
     const model = el("input", inputStyle);
     model.placeholder = "kokoro-v1";
 
@@ -418,8 +446,7 @@ export function buildSettingsTab() {
 
     // VOICEVOX: 話者一覧はエンジンから取得する(/pose_editor/tts/speakers)
     const vvSectionTitle = el("div", "font-size:11px;font-weight:bold;color:#8fd;", tr("voicevoxTitle"));
-    const vvBaseUrl = el("input", inputStyle);
-    vvBaseUrl.placeholder = "http://127.0.0.1:50021";
+    const vvBaseUrl = endpointView();
     const vvSpeaker = el("select", inputStyle);
     let vvSpeakerId = "";
     const setSpeakerOptions = (speakers, current) => {
@@ -451,12 +478,13 @@ export function buildSettingsTab() {
     const status = el("div", "font-size:11px;color:#888;white-space:pre-wrap;word-break:break-all;");
     const note = el("div", "font-size:10px;color:#666;",
                     tr("savedAt"));
+    const endpointNote = el("div", "font-size:10px;color:#666;", tr("endpointHint"));
 
     const lemonadeBox = el("div", "display:flex;flex-direction:column;gap:8px;");
-    lemonadeBox.append(sectionTitle, field("Base URL", baseUrl), field("Model", model),
+    lemonadeBox.append(sectionTitle, field(tr("endpointLabel"), baseUrl), field("Model", model),
                        field(tr("voiceLabel"), voice));
     const voicevoxBox = el("div", "display:flex;flex-direction:column;gap:8px;");
-    voicevoxBox.append(vvSectionTitle, field("Base URL", vvBaseUrl), field(tr("speakerLabel"), vvSpeaker), reloadBtn);
+    voicevoxBox.append(vvSectionTitle, field(tr("endpointLabel"), vvBaseUrl), field(tr("speakerLabel"), vvSpeaker), reloadBtn);
     const updateEngineVisibility = () => {
         lemonadeBox.style.display = engine.value === "lemonade" ? "flex" : "none";
         voicevoxBox.style.display = engine.value === "voicevox" ? "flex" : "none";
@@ -491,15 +519,15 @@ export function buildSettingsTab() {
         levelRow(tr("lipAudioLabel"), tr("lipAudioHint"), "audio", 0, 3, 0.1, 1),
     );
 
-    body.append(field(tr("engineLabel"), engine), lemonadeBox, voicevoxBox, btnRow, status, levelBox, note);
+    body.append(field(tr("engineLabel"), engine), lemonadeBox, voicevoxBox, endpointNote, btnRow, status, levelBox, note);
     root.append(head, body);
 
     function fill(settings) {
         engine.value = settings.engine ?? "lemonade";
-        baseUrl.value = settings.lemonade.base_url ?? "";
+        baseUrl.textContent = settings.lemonade.base_url ?? "";
         model.value = settings.lemonade.model ?? "";
         setVoiceOptions(settings.lemonade.voice ?? "");
-        vvBaseUrl.value = settings.voicevox.base_url ?? "";
+        vvBaseUrl.textContent = settings.voicevox.base_url ?? "";
         vvSpeakerId = settings.voicevox.speaker ?? "";
         setSpeakerOptions([], vvSpeakerId);
         updateEngineVisibility();
@@ -510,7 +538,7 @@ export function buildSettingsTab() {
         try {
             const res = await fetchApi("/pose_editor/tts/speakers");
             const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+            if (!res.ok) throw new Error(serverError(data, res));
             setSpeakerOptions(data.speakers, vvSpeaker.value || vvSpeakerId);
             status.textContent = tr("speakersLoaded", { count: data.speakers.length });
         } catch (e) {
@@ -518,20 +546,7 @@ export function buildSettingsTab() {
         }
     }
     reloadBtn.onclick = async () => {
-        // URL を変更した直後でも取得できるよう、先に VOICEVOX の接続先だけ保存する
         status.textContent = tr("speakersLoading");
-        try {
-            const res = await fetchApi("/pose_editor/tts/settings", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ voicevox: { base_url: vvBaseUrl.value, speaker: vvSpeaker.value || vvSpeakerId || "3" } }),
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-        } catch (e) {
-            status.textContent = tr("saveFailed", { msg: e.message });
-            return;
-        }
         await loadSpeakers();
     };
 
@@ -556,12 +571,12 @@ export function buildSettingsTab() {
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     engine: engine.value,
-                    lemonade: { base_url: baseUrl.value, model: model.value, voice: voice.value },
-                    voicevox: { base_url: vvBaseUrl.value, speaker: vvSpeaker.value || vvSpeakerId || "3" },
+                    lemonade: { model: model.value, voice: voice.value },
+                    voicevox: { speaker: vvSpeaker.value || vvSpeakerId || "3" },
                 }),
             });
             const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+            if (!res.ok) throw new Error(serverError(data, res));
             const keep = vvSpeaker.value;
             const options = [...vvSpeaker.options].map(o => ({ id: o.value, name: o.textContent }));
             fill(data.settings);
@@ -579,7 +594,7 @@ export function buildSettingsTab() {
             const data = await res.json();
             status.textContent = data.ok
                 ? tr("testOk", { status: data.status })
-                : tr("testFailed", { error: data.error });
+                : tr("testFailed", { error: serverError(data, res) });
         } catch (e) {
             status.textContent = tr("testError", { msg: e.message });
         }
